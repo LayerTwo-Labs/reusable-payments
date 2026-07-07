@@ -1,0 +1,76 @@
+name: Check, Lint, Build, Test
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-rustfmt:
+    name: Check Rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Must happen /after/ the checkout step, to pick up the toolchain
+      # from the `rust-toolchain.toml` file.
+      - name: Install toolchain
+        run: rustup component add rustfmt
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: x86_64-unknown-linux-gnu
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+  check-clippy:
+    name: Check, Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Must happen /after/ the checkout step, to pick up the toolchain
+      # from the `rust-toolchain.toml` file.
+      - name: Install toolchain
+        run: |
+          rustup install
+          rustup component add clippy
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: x86_64-unknown-linux-gnu
+
+      - name: Cargo check
+        run: cargo check --all-targets
+
+      - name: Clippy
+        run: cargo clippy --all-targets
+
+  test:
+    name: Build, Test
+    runs-on: ubuntu-latest
+    needs: [check-clippy]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install toolchain
+        run: rustup install
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: x86_64-unknown-linux-gnu
+
+      - name: Build
+        run: cargo build --all-targets
+
+      - name: Test
+        run: cargo test --all-targets
