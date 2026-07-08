@@ -258,7 +258,10 @@ pub fn detect_bip47_receives(
     if lookup.is_empty() {
         return events;
     }
-    // v1 pays P2PKH only; v3 allows P2PK, P2WPKH, and P2PKH.
+    // The BIP47 spec says v1 pays P2PKH, but wallets in the wild (e.g.
+    // Sparrow) pay v1 payment codes to the P2WPKH form of the same derived
+    // key, so accept both script types for every version. v3 additionally
+    // allows P2PK.
     for (vout, pkh, amount) in &tx.p2pkh_outputs {
         if let Some(source) = lookup.get(pkh) {
             events.push(ScanEvent::Bip47PaymentReceive {
@@ -271,9 +274,7 @@ pub fn detect_bip47_receives(
         }
     }
     for (vout, pkh, amount) in &tx.p2wpkh_outputs {
-        if let Some(source) = lookup.get(pkh)
-            && source.version == bip47::Version::V3
-        {
+        if let Some(source) = lookup.get(pkh) {
             events.push(ScanEvent::Bip47PaymentReceive {
                 txid: tx.txid,
                 vout: *vout,
@@ -993,7 +994,12 @@ mod tests {
         assert!(found_change, "change-label recipient match");
     }
 
-    fn bip47_receive_round_trip(version: bip47::Version) {
+    enum PayAs {
+        P2pkh,
+        P2wpkh,
+    }
+
+    fn bip47_receive_round_trip(version: bip47::Version, pay_as: PayAs) {
         let secp = det_secp();
         let (send_code, send_root) = bip47_party(700, version);
         let (recv_code, recv_root) = bip47_party(701, version);
@@ -1032,10 +1038,16 @@ mod tests {
 
         let amount = Amount::from_sat(12_345);
         let mut tx = empty_scanned_tx(710);
-        match version {
-            bip47::Version::V1 => tx.p2pkh_outputs = vec![(7u32, pkh, amount)],
-            bip47::Version::V3 => tx.p2wpkh_outputs = vec![(7u32, pkh, amount)],
-        }
+        let expected_spk = match pay_as {
+            PayAs::P2pkh => {
+                tx.p2pkh_outputs = vec![(7u32, pkh, amount)];
+                p2pkh_spk(&pkh)
+            }
+            PayAs::P2wpkh => {
+                tx.p2wpkh_outputs = vec![(7u32, pkh, amount)];
+                p2wpkh_spk(&pkh)
+            }
+        };
 
         let mut rng = StdRng::seed_from_u64(720);
         let scan_priv = SecretKey::new(&mut rng);
@@ -1063,11 +1075,13 @@ mod tests {
             ScanEvent::Bip47PaymentReceive {
                 vout,
                 amount: a,
+                script_pubkey,
                 source,
                 ..
             } => {
                 assert_eq!(*vout, 7);
                 assert_eq!(*a, amount);
+                assert_eq!(*script_pubkey, expected_spk);
                 assert_eq!(source.i, target_i);
                 assert_eq!(source.version, version);
                 assert_eq!(source.sender_payment_code, send_code.to_string());
@@ -1078,8 +1092,17 @@ mod tests {
 
     #[test]
     fn scan_tx_detects_bip47_receives_v1_and_v3() {
-        bip47_receive_round_trip(bip47::Version::V1);
-        bip47_receive_round_trip(bip47::Version::V3);
+        bip47_receive_round_trip(bip47::Version::V1, PayAs::P2pkh);
+        bip47_receive_round_trip(bip47::Version::V3, PayAs::P2wpkh);
+    }
+
+    // Wallets in the wild (e.g. Sparrow) pay v1 payment codes to the P2WPKH
+    // form of the derived key, and v3 permits P2PKH; both cross combinations
+    // must be detected.
+    #[test]
+    fn scan_tx_detects_bip47_receives_across_script_types() {
+        bip47_receive_round_trip(bip47::Version::V1, PayAs::P2wpkh);
+        bip47_receive_round_trip(bip47::Version::V3, PayAs::P2pkh);
     }
 
     #[test]
